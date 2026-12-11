@@ -1,6 +1,8 @@
 [tools]
 # Pinned to the patch level as a security floor: 24.24.0 is the latest 24.x and
-# includes the 11 November 2026 security release (24.22.3; 16 CVEs: HTTP/2, TLS,
-# HTTPS — incl. CVE-2026-123864, CVE-2026-126051).
+# is itself the 9 December 2026 security release (17 CVEs, 4 high: TLS
+# renegotiation, HTTP/2 use-after-free, IPv6 cert matching, PEM parsing; plus
+# llhttp/openssl/undici/zstd updates). It also carries the 11 November release
+# (24.22.3; CVE-2026-123864, CVE-2026-126051).
 # engines.node stays at 24.x to match Vercel.
 node = "24.24.0"
