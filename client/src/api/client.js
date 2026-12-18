@@ -120,8 +120,8 @@ export const getDividendsMonthly = () =>
 export const getUpcomingDividends = () =>
   request('/api/dividends/upcoming')
 
-export const getCashflowMonthly = () =>
-  request('/api/cashflow/monthly')
+export const getCashflowDaily = () =>
+  request('/api/cashflow/daily')
 
 // ── Portfolio value history (daily snapshots) ──────────────────────────────
 export const getValueSnapshots = () =>

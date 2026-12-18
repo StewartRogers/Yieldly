@@ -202,7 +202,7 @@ All API routes except `/api/auth/*` and `/api/cron/*` require authentication (re
 - `GET /api/overview` - Portfolio overview with cash and market value fields
 - `GET /api/summary/monthly-acb` - Monthly average cost basis trend
 - `GET /api/dividends/monthly` - Monthly dividend totals by portfolio
-- `GET /api/cashflow/monthly` - Monthly net external + transfer cash flow by portfolio (`CONTRIBUTION`/`TRANSFER_IN` add, `WITHDRAWAL`/`TRANSFER_OUT` subtract)
+- `GET /api/cashflow/daily` - Net cash flow by portfolio and date (`CONTRIBUTION`/`TRANSFER_IN` add, `WITHDRAWAL`/`TRANSFER_OUT` subtract), with the part moved between portfolios in `transfer_net`
 - `GET /api/summary/value-snapshots` - Daily portfolio value snapshots (all portfolios)
 - `PUT /api/portfolios/:portfolioId/value-snapshots/:date` - Set/backfill a portfolio's total value for one date (`date` is `YYYY-MM-DD`)
 - `DELETE /api/portfolios/:portfolioId/value-snapshots/:date` - Delete a snapshot

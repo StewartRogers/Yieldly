@@ -54,26 +54,88 @@ export function momChange(pivot, year, month) {
   return ((cur - prev) / prev) * 100
 }
 
-// Year-end value for closed years; latest-so-far (YTD) value for `currentYear`.
-export function yearTotal(pivot, year, currentYear, currentMonth) {
-  if (year < currentYear) return pivotValue(pivot, year, 12)
-  // Current year: walk back from the current month to the latest snapshot on
-  // record, so a month with no data yet still shows the last known YTD value.
+// The snapshot that closes `year`: December's for a closed year, the latest so
+// far (walking back from the current month) for `currentYear`. An account
+// archived during `year` closed at 0 — archiving requires it to be empty, and
+// the cron stops recording it, so its last snapshot can predate the final
+// withdrawal. It has no closing value in any later year.
+function closingCell(account, year, currentYear, currentMonth) {
+  const { pivot, archivedYear } = account
+  if (archivedYear && year > archivedYear) return null
+  if (archivedYear === year) return { value: 0, date: `${year}-12-31` }
+  if (year < currentYear) return pivot[year]?.[12] ?? null
   for (let m = currentMonth; m >= 1; m--) {
-    const v = pivotValue(pivot, year, m)
-    if (v != null) return v
+    if (pivot[year]?.[m]) return pivot[year][m]
   }
   return null
 }
 
-// Year-over-year % change for `year` vs the year before it. `netFlow` is the
-// net external + inter-portfolio cash added during `year` (contributions and
-// transfers-in minus withdrawals and transfers-out) — subtracting it isolates
-// investment growth from money the user simply moved in or out, e.g. a
-// portfolio going 100 -> 110 with $10 contributed is 0% organic growth, not 10%.
-export function yoyChange(pivot, year, currentYear, currentMonth, netFlow = 0) {
-  const cur  = yearTotal(pivot, year, currentYear, currentMonth)
-  const prev = yearTotal(pivot, year - 1, currentYear, currentMonth)
-  if (cur == null || prev == null || prev === 0) return null
-  return ((cur - prev - netFlow) / prev) * 100
+// What `year`'s growth is measured from: last December's balance or, when
+// there isn't one, the first month of `year` with a balance (`firstMonth`).
+function openingCell(account, year) {
+  const prior = account.pivot[year - 1]?.[12]
+  if (prior && prior.value > 0) return { ...prior, firstMonth: null }
+  for (let m = 1; m <= 12; m++) {
+    const cell = account.pivot[year]?.[m]
+    if (cell && cell.value > 0) return { ...cell, firstMonth: m }
+  }
+  return null
+}
+
+// Annual figures for one account, or several combined (the "All" view).
+//
+//   account = { code, pivot, flows: [{ date, net, transfer_net }], archivedYear }
+//
+// Each account is worked out on its own and then added up, because accounts
+// can start from different dates: a new account contributes only its growth
+// since its first month, not its whole balance.
+//
+//   growth = total - opening - netFlow        pct = growth / opening
+//
+// netFlow is money in (contributions, transfers in) minus money out
+// (withdrawals, transfers out), so a withdrawal is added back rather than
+// counted as a loss. Only flows dated after the opening snapshot and up to the
+// closing one count: anything earlier is already in the opening balance, and
+// anything later isn't in the total yet.
+export function yearSummary(accounts, year, currentYear, currentMonth) {
+  const out = { total: null, opening: null, netFlow: null, growth: null, pct: null, lateStarts: [] }
+  let measurable = false
+
+  for (const account of accounts) {
+    const end = closingCell(account, year, currentYear, currentMonth)
+    if (!end) continue
+    out.total = (out.total ?? 0) + end.value
+
+    const start = openingCell(account, year)
+    if (!start) continue
+    let opening = start.value
+    let netFlow = 0
+    let seeded  = 0
+    for (const f of account.flows) {
+      if (f.date > start.date) {
+        if (f.date <= end.date) netFlow += f.net
+      } else if (start.firstMonth && f.date >= `${year}-01-01`) {
+        seeded += f.transfer_net
+      }
+    }
+    // A new account funded from another of these accounts holds money that is
+    // already in the other one's opening balance. Count it as a transfer in,
+    // which cancels the other leg, or the combined opening balance would
+    // include it twice and halve the percentage.
+    if (start.firstMonth && accounts.length > 1) {
+      opening -= seeded
+      netFlow += seeded
+    }
+    if (start.firstMonth) out.lateStarts.push({ code: account.code, month: start.firstMonth })
+    if (start.date !== end.date) measurable = true
+    out.opening = (out.opening ?? 0) + opening
+    out.netFlow = (out.netFlow ?? 0) + netFlow
+  }
+
+  // With only a single snapshot to go on there is nothing to compare yet.
+  if (measurable) {
+    out.growth = out.total - out.opening - out.netFlow
+    if (out.opening > 0) out.pct = (out.growth / out.opening) * 100
+  }
+  return out
 }

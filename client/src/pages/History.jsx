@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react'
 import { PenLine, Check, Pencil, X } from 'lucide-react'
 import { fmtCurrencyTrim } from '../utils/format'
-import { buildPivot, sumPivots, pivotValue, momChange, yearTotal, yoyChange } from '../utils/historyMatrix'
+import { buildPivot, sumPivots, pivotValue, momChange, yearSummary } from '../utils/historyMatrix'
 import { Input } from '@/components/ui/input'
-import { getValueSnapshots, getCashflowMonthly, setValueSnapshot } from '../api/client'
-import { todayInZone, zonedDateParts } from '../utils/time'
+import { getValueSnapshots, getCashflowDaily, setValueSnapshot } from '../api/client'
+import { sqliteUtcToZoneDate, todayInZone, zonedDateParts } from '../utils/time'
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 const YEAR_SPAN = 6
@@ -94,37 +94,57 @@ function SnapshotCell({ year, month, cell, editable, disabled, onSave }) {
   )
 }
 
+// Signed whole dollars, for amounts that can go either way: "+$1,200", "−$300".
+function fmtSignedTrim(v) {
+  if (v == null) return '—'
+  const n = Math.trunc(v)
+  return n === 0 ? '$0' : `${n < 0 ? '−' : '+'}${fmtCurrencyTrim(Math.abs(n))}`
+}
+
 // Widest formatted cell text across the whole matrix (values + headers),
 // used to size every data column identically to the narrowest fit.
-function measureColCh(pivot, years, netCashFlowByYear, currentYear, currentMonth) {
+function measureColCh(pivot, years, summaries) {
   let maxLen = 'MoM %'.length
-  years.forEach(y => {
+  years.forEach((y, i) => {
     maxLen = Math.max(maxLen, String(y).length)
-    if (netCashFlowByYear[y]) maxLen = Math.max(maxLen, fmtCurrencyTrim(netCashFlowByYear[y]).length)
     for (let m = 1; m <= 12; m++) {
       const v = pivotValue(pivot, y, m)
       if (v != null) maxLen = Math.max(maxLen, fmtCurrencyTrim(v).length)
       const pct = momChange(pivot, y, m)
       if (pct != null) maxLen = Math.max(maxLen, (Math.abs(pct).toFixed(1) + '%').length + 2)
     }
-    const total = yearTotal(pivot, y, currentYear, currentMonth)
-    if (total != null) maxLen = Math.max(maxLen, fmtCurrencyTrim(total).length)
-    const yoy = yoyChange(pivot, y, currentYear, currentMonth, netCashFlowByYear[y] || 0)
-    if (yoy != null) maxLen = Math.max(maxLen, (Math.abs(yoy).toFixed(1) + '%').length + 2)
+    const s = summaries[i]
+    maxLen = Math.max(maxLen,
+      fmtCurrencyTrim(s.total).length,
+      fmtCurrencyTrim(s.opening).length + (s.lateStarts.length ? 1 : 0),
+      fmtSignedTrim(s.netFlow).length,
+      fmtSignedTrim(s.growth).length)
+    if (s.pct != null) maxLen = Math.max(maxLen, (Math.abs(s.pct).toFixed(1) + '%').length + 2)
   })
   return maxLen + 8
 }
 
-function ValueMatrix({ pivot, netCashFlowByYear, editable, onSave }) {
+function OpeningCell({ summary }) {
+  const { opening, lateStarts } = summary
+  const title = lateStarts.map(l => `${l.code}: counted from ${MONTHS[l.month - 1]}`).join(', ')
+  return (
+    <td className="num" title={title || undefined}>
+      {fmtCurrencyTrim(opening)}
+      {lateStarts.length > 0 && <sup style={{ marginLeft: 2, color: 'var(--tc-muted)' }}>†</sup>}
+    </td>
+  )
+}
+
+function ValueMatrix({ pivot, accounts, editable, onSave }) {
   const { year: currentYear, month: currentMonth } = zonedDateParts()
 
   const years = Array.from({ length: YEAR_SPAN }, (_, i) => currentYear - YEAR_SPAN + 1 + i)
   const lastYear = years[years.length - 1]
 
-  const hasCashFlow = years.some(y => netCashFlowByYear[y])
-  const colCh = measureColCh(pivot, years, netCashFlowByYear, currentYear, currentMonth)
+  const summaries = years.map(y => yearSummary(accounts, y, currentYear, currentMonth))
+  const colCh = measureColCh(pivot, years, summaries)
   const colStyle = { width: `${colCh}ch`, minWidth: `${colCh}ch`, maxWidth: `${colCh}ch` }
-  const labelCh = (hasCashFlow ? 'Net cash flow' : 'Month').length + 6
+  const labelCh = 'Opening balance'.length + 6
   const labelStyle = { width: `${labelCh}ch`, minWidth: `${labelCh}ch` }
 
   return (
@@ -168,25 +188,27 @@ function ValueMatrix({ pivot, netCashFlowByYear, editable, onSave }) {
           })}
           <tr className="total">
             <td>Total</td>
-            {years.map(y => (
-              <td key={y} className="num">{fmtCurrencyTrim(yearTotal(pivot, y, currentYear, currentMonth))}</td>
-            ))}
+            {summaries.map((s, i) => <td key={years[i]} className="num">{fmtCurrencyTrim(s.total)}</td>)}
             <td className="num dim">—</td>
           </tr>
-          {hasCashFlow && (
-            <tr className="total">
-              <td>Net cash flow</td>
-              {years.map(y => (
-                <td key={y} className="num">{netCashFlowByYear[y] ? fmtCurrencyTrim(netCashFlowByYear[y]) : '—'}</td>
-              ))}
-              <td className="num dim">—</td>
-            </tr>
-          )}
+          <tr className="total">
+            <td>Opening balance</td>
+            {summaries.map((s, i) => <OpeningCell key={years[i]} summary={s} />)}
+            <td className="num dim">—</td>
+          </tr>
+          <tr className="total">
+            <td>Net cash flow</td>
+            {summaries.map((s, i) => <td key={years[i]} className="num">{fmtSignedTrim(s.netFlow)}</td>)}
+            <td className="num dim">—</td>
+          </tr>
+          <tr className="total">
+            <td>Growth</td>
+            {summaries.map((s, i) => <td key={years[i]} className="num">{fmtSignedTrim(s.growth)}</td>)}
+            <td className="num dim">—</td>
+          </tr>
           <tr className="total">
             <td>YoY %</td>
-            {years.map(y => (
-              <td key={y} className="num">{fmtPctChange(yoyChange(pivot, y, currentYear, currentMonth, netCashFlowByYear[y] || 0))}</td>
-            ))}
+            {summaries.map((s, i) => <td key={years[i]} className="num">{fmtPctChange(s.pct)}</td>)}
             <td className="num dim">—</td>
           </tr>
         </tbody>
@@ -207,7 +229,7 @@ export default function History({ portfolios = [] }) {
     // Without an error state a failed fetch left `snapshots` null forever and
     // the card showed "Loading…" indefinitely, with the only clue in devtools.
     getValueSnapshots().then(setSnapshots).catch(e => setError(e.message || 'Could not load value history'))
-    getCashflowMonthly().then(setCashflow).catch(e => setError(e.message || 'Could not load cash flow'))
+    getCashflowDaily().then(setCashflow).catch(e => setError(e.message || 'Could not load cash flow'))
   }
 
   useEffect(() => { load() }, [])
@@ -231,18 +253,14 @@ export default function History({ portfolios = [] }) {
     ? sumPivots(selectedCodes.map(c => pivotByCode[c] || {}))
     : (pivotByCode[selected] || {})
 
-  const { year: currentYear, month: currentMonth } = zonedDateParts()
-
-  const filteredCashflow = selected === 'ALL'
-    ? cashflow
-    : cashflow.filter(c => c.portfolio_code === selected)
-  // Only count months through the current one for the current year, so a
-  // partial-year net flow lines up with yearTotal's YTD walk-back semantics.
-  const netCashFlowByYear = {}
-  filteredCashflow.forEach(c => {
-    if (c.year === currentYear && c.month > currentMonth) return
-    netCashFlowByYear[c.year] = (netCashFlowByYear[c.year] || 0) + c.net
-  })
+  const accounts = portfolios
+    .filter(p => selectedCodes.includes(p.code))
+    .map(p => ({
+      code: p.code,
+      pivot: pivotByCode[p.code] || {},
+      flows: cashflow.filter(c => c.portfolio_code === p.code),
+      archivedYear: p.archived_at ? Number(sqliteUtcToZoneDate(p.archived_at).slice(0, 4)) : null,
+    }))
 
   const handleSave = async (year, month, value) => {
     const portfolioId = portfolioIdByCode[selected]
@@ -307,7 +325,7 @@ export default function History({ portfolios = [] }) {
         {!error && snapshots !== null && (
           // Keyed on the selected portfolio so switching remounts the matrix and
           // discards any half-finished cell edit rather than carrying it over.
-          <ValueMatrix key={selected} pivot={pivot} netCashFlowByYear={netCashFlowByYear} editable={selected !== 'ALL' && editMode} onSave={handleSave} />
+          <ValueMatrix key={selected} pivot={pivot} accounts={accounts} editable={selected !== 'ALL' && editMode} onSave={handleSave} />
         )}
       </div>
 
@@ -320,7 +338,10 @@ export default function History({ portfolios = [] }) {
         </span>
         <span className="note">* manually entered</span>
         <span className="note" style={{ flexBasis: '100%' }}>
-          YoY % = (this year's total − last year's total − net cash flow contributed this year) ÷ last year's total — isolating investment growth from money you added or withdrew.
+          Growth = total − opening balance − net cash flow. YoY % = growth ÷ opening balance. Contributions and transfers in are not counted as growth; withdrawals and transfers out are not counted as losses.
+        </span>
+        <span className="note" style={{ flexBasis: '100%' }}>
+          † No balance the previous December, so growth is counted from the first month on record. Net cash flow covers the same period.
         </span>
       </div>
     </div>

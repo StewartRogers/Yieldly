@@ -698,7 +698,7 @@ async function run() {
     const toTxnsAfter = await req('GET', `/api/portfolios/${p2id}/transactions`, null, cookie, cash.base);
     checkEq('peer leg also deleted', toTxnsAfter.body.some(t => t.id === xfer.body.to.id), false);
 
-    section('38. GET /api/cashflow/monthly nets contributions/withdrawals/transfers');
+    section('38. GET /api/cashflow/daily nets contributions/withdrawals/transfers');
     await req('POST', '/api/transactions',
       { portfolio_id: p1id, type: 'CONTRIBUTION', total: 1000, date: '2024-03-10' }, cookie, cash.base);
     await req('POST', '/api/transactions',
@@ -706,12 +706,14 @@ async function run() {
     await req('POST', '/api/transfers',
       { from_portfolio_id: p1id, to_portfolio_id: p2id, amount: 300, date: '2024-03-20' }, cookie, cash.base);
 
-    const flow = await req('GET', '/api/cashflow/monthly', null, cookie, cash.base);
-    const casha = flow.body.find(r => r.portfolio_code === 'CASHA' && r.year === 2024 && r.month === 3);
-    const cashb = flow.body.find(r => r.portfolio_code === 'CASHB' && r.year === 2024 && r.month === 3);
-    check('CASHA net = 1000 - 200 - 300', casha.net, 500);
-    check('CASHB net = +300 (transfer in)', cashb.net, 300);
-    check('combined net = external contributions only (transfer cancels)', casha.net + cashb.net, 800);
+    const flow = await req('GET', '/api/cashflow/daily', null, cookie, cash.base);
+    const march = (code) => flow.body.filter(r => r.portfolio_code === code && r.date.startsWith('2024-03'));
+    const sum = (rows, key) => rows.reduce((t, r) => t + r[key], 0);
+    checkEq('one row per portfolio per day', march('CASHA').map(r => r.date).join(), '2024-03-10,2024-03-15,2024-03-20');
+    check('CASHA net = 1000 - 200 - 300', sum(march('CASHA'), 'net'), 500);
+    check('CASHB net = +300 (transfer in)', sum(march('CASHB'), 'net'), 300);
+    check('CASHA transfer_net = -300 (contributions excluded)', sum(march('CASHA'), 'transfer_net'), -300);
+    check('CASHB transfer_net = +300', sum(march('CASHB'), 'transfer_net'), 300);
 
     section('39. POST /api/transactions – share-ownership/quantity and duplicate guards');
     const sellNeverOwned = await req('POST', '/api/transactions',

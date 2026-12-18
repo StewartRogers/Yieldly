@@ -1013,27 +1013,25 @@ function createApp(db, options = {}) {
     }
   });
 
-  // Net external + inter-portfolio cash flow per portfolio/month: CONTRIBUTION
-  // and TRANSFER_IN add, WITHDRAWAL and TRANSFER_OUT subtract. Summed across all
-  // portfolios, a transfer's two legs cancel out (it's not new money for the
-  // account); summed for one portfolio, they don't (it did change that
-  // portfolio's own cash) — exactly the cash-flow adjustment the History page's
-  // YoY % needs.
-  app.get('/api/cashflow/monthly', async (req, res) => {
+  // Cash moved in or out per portfolio per day: CONTRIBUTION and TRANSFER_IN
+  // add, WITHDRAWAL and TRANSFER_OUT subtract. Dated by day, not month, so the
+  // History page can tell whether a flow is already inside a given snapshot.
+  // `transfer_net` is the part that moved between two of the user's own
+  // portfolios (a linked pair), which nets to zero across all of them.
+  app.get('/api/cashflow/daily', async (req, res) => {
     try {
       const rows = await db.all(`
-        SELECT
-          p.code  AS portfolio_code,
-          CAST(strftime('%Y', t.date) AS INTEGER) AS year,
-          CAST(strftime('%m', t.date) AS INTEGER) AS month,
-          SUM(CASE WHEN t.type IN ('CONTRIBUTION','TRANSFER_IN')  THEN t.total
-                    WHEN t.type IN ('WITHDRAWAL','TRANSFER_OUT') THEN -t.total
-                    ELSE 0 END) AS net
-        FROM transactions t
-        JOIN portfolios p ON t.portfolio_id = p.id
-        WHERE t.type IN ('CONTRIBUTION','WITHDRAWAL','TRANSFER_IN','TRANSFER_OUT')
-        GROUP BY p.code, year, month
-        ORDER BY p.code, year, month
+        SELECT portfolio_code, date, SUM(net) AS net,
+               SUM(CASE WHEN transfer_peer_id IS NOT NULL THEN net ELSE 0 END) AS transfer_net
+        FROM (
+          SELECT p.code AS portfolio_code, t.date, t.transfer_peer_id,
+                 CASE WHEN t.type IN ('CONTRIBUTION','TRANSFER_IN') THEN t.total ELSE -t.total END AS net
+          FROM transactions t
+          JOIN portfolios p ON t.portfolio_id = p.id
+          WHERE t.type IN ('CONTRIBUTION','WITHDRAWAL','TRANSFER_IN','TRANSFER_OUT')
+        )
+        GROUP BY portfolio_code, date
+        ORDER BY portfolio_code, date
       `);
       res.json(rows);
     } catch (error) {
